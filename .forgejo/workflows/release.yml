@@ -110,24 +110,24 @@ jobs:
           set -euo pipefail
           API_BASE="${{ github.server_url }}/api/v1/repos/${{ github.repository }}"
 
-          BODY=$(cat <<EOF
-## Changes
-- Auto-generated draft release from build workflow
+          BODY=$(cat <<'EOF'
+          ## Changes
+          - Auto-generated draft release from build workflow
 
-To run the cross-platform jar:
+          To run the cross-platform jar:
 
-\`\`\`
-java -jar ArchipelagoMusicClient-${{ steps.jarinfo.outputs.version }}-all.jar
-\`\`\`
+          ```
+          java -jar ArchipelagoMusicClient-${{ steps.jarinfo.outputs.version }}-all.jar
+          ```
 
-Pre-packaged apps for this version are attached:
-- macOS: \`ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-macos-arm64.zip\` (drag the \`.app\` to Applications)
-- Windows: \`ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-windows-x64.zip\`
-- Linux: \`ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-linux-x64.zip\`
+          Pre-packaged apps for this version are attached:
+          - macOS: `ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-macos-arm64.zip` (drag the `.app` to Applications)
+          - Windows: `ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-windows-x64.zip`
+          - Linux: `ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-linux-x64.zip`
 
-Note: the macOS bundle is unsigned, so Gatekeeper may warn the first time it opens.
-EOF
-)
+          Note: the macOS bundle is unsigned, so Gatekeeper may warn the first time it opens.
+          EOF
+          )
 
           PAYLOAD=$(jq -nc \
             --arg tag "$TAG_NAME" \
