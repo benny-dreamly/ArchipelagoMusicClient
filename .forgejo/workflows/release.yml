@@ -1,0 +1,150 @@
+name: Build and Draft Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., v1.0.0)'
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    uses: ./.forgejo/workflows/build-music-player-jar.yml
+
+  # jpackage cannot cross-compile, so each OS builds its own bundle. The
+  # resulting .app (macOS), .exe app-image (Windows), and Linux app are
+  # zipped and attached to the draft release.
+  package:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux-x64
+            bundle_name: linux-x64
+          # Uncomment when macOS/Windows runners are online:
+          # - os: macos-arm64
+          #   bundle_name: macos-arm64
+          # - os: windows-x64
+          #   bundle_name: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Strip leading v from version
+        id: version
+        shell: bash
+        run: |
+          ver="${{ github.event.inputs.version || github.ref_name }}"
+          echo "version_no_v=${ver#v}" >> $GITHUB_OUTPUT
+
+      - name: Build packaged app (jpackage)
+        shell: bash
+        run: bash ./gradlew packageApp -PappVersion=${{ steps.version.outputs.version_no_v }}
+
+      - name: Zip the bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build/pkg
+          dir=$(ls -1 | head -n 1)
+          mkdir -p ../../dist
+          # -y keeps symlinks; jar/Compress-Archive-style tools mangle them and
+          # strip exec bits off the launcher, which breaks the bundle.
+          zip -ry "../../dist/ArchipelagoMusicClient-${{ steps.version.outputs.version_no_v }}-${{ matrix.bundle_name }}.zip" "$dir"
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicPlayer-${{ matrix.bundle_name }}
+          path: dist/*.zip
+
+  create-release:
+    needs: [build, package]
+    runs-on: linux-x64
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: 'MusicPlayer-*'
+          path: ./artifacts
+
+      - name: Strip leading v from version
+        id: strip_v
+        run: |
+          ver="${{ github.event.inputs.version || github.ref_name }}"
+          echo "version_no_v=${ver#v}" >> $GITHUB_OUTPUT
+
+      - name: Detect JAR and extract version
+        id: jarinfo
+        run: |
+          set -euo pipefail
+          file=$(ls artifacts/MusicPlayer-JAR/*.jar | head -n 1)
+          echo "jar_file=$file" >> $GITHUB_OUTPUT
+
+          # Extract version between the first '-' and '-all'
+          # Example: ArchipelagoMusicClient-3.0-all.jar -> 3.0
+          version=$(basename "$file" | sed -E 's/^.*-([0-9]+\.[0-9]+.*)-all\.jar$/\1/')
+          echo "version=$version" >> $GITHUB_OUTPUT
+
+      - name: Create draft release and upload assets
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN || secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.inputs.version || github.ref_name }}
+          REL_TITLE: Archipelago Music Client Version ${{ steps.strip_v.outputs.version_no_v }}
+        run: |
+          set -euo pipefail
+          API_BASE="${{ github.server_url }}/api/v1/repos/${{ github.repository }}"
+
+          BODY=$(cat <<EOF
+## Changes
+- Auto-generated draft release from build workflow
+
+To run the cross-platform jar:
+
+\`\`\`
+java -jar ArchipelagoMusicClient-${{ steps.jarinfo.outputs.version }}-all.jar
+\`\`\`
+
+Pre-packaged apps for this version are attached:
+- macOS: \`ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-macos-arm64.zip\` (drag the \`.app\` to Applications)
+- Windows: \`ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-windows-x64.zip\`
+- Linux: \`ArchipelagoMusicClient-${{ steps.strip_v.outputs.version_no_v }}-linux-x64.zip\`
+
+Note: the macOS bundle is unsigned, so Gatekeeper may warn the first time it opens.
+EOF
+)
+
+          PAYLOAD=$(jq -nc \
+            --arg tag "$TAG_NAME" \
+            --arg name "$REL_TITLE" \
+            --arg body "$BODY" \
+            '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}')
+
+          REL_ID=$(curl -fsSL -X POST "$API_BASE/releases" \
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" | jq -r '.id')
+
+          for asset in artifacts/MusicPlayer-JAR/*.jar artifacts/MusicPlayer-*/*.zip; do
+            [ -e "$asset" ] || continue
+            fname=$(basename "$asset")
+            curl -fsSL -X POST "$API_BASE/releases/$REL_ID/assets?name=$fname" \
+              -H "Authorization: token $FORGEJO_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$asset" > /dev/null
+          done
