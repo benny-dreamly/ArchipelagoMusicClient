@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    uses: ./.forgejo/workflows/build-music-player-jar.yml
+    uses: ./.forgejo/workflows/build_jar.yml
 
   # jpackage cannot cross-compile, so each OS builds its own bundle. The
   # resulting .app (macOS), .exe app-image (Windows), and Linux app are
