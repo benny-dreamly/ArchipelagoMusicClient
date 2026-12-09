@@ -80,10 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           stage_dir="/tmp/forgejo-release-stage/${{ github.run_id }}"
-          file=$(find "$stage_dir" -maxdepth 1 -name '*.jar' | head -n 1)
-          if [ -z "${file:-}" ]; then
-            file=$(ls build/libs/*-all.jar 2>/dev/null | head -n 1 || true)
-          fi
+          file=$(find "$stage_dir" -maxdepth 1 -name '*-all.jar' | head -n 1)
           echo "jar_file=${file:-}" >> $GITHUB_OUTPUT
 
           if [ -n "${file:-}" ]; then
@@ -101,6 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           API_BASE="${{ github.server_url }}/api/v1/repos/${{ github.repository }}"
+          stage_dir="/tmp/forgejo-release-stage/${{ github.run_id }}"
 
           BODY=$(cat <<'EOF'
           ## Changes
@@ -122,15 +120,15 @@ jobs:
           )
 
           PAYLOAD=$(jq -nc \
-          --arg tag "$TAG_NAME" \
-          --arg name "$REL_TITLE" \
-          --arg body "$BODY" \
-          '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}')
+            --arg tag "$TAG_NAME" \
+            --arg name "$REL_TITLE" \
+            --arg body "$BODY" \
+            '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}')
 
           REL_ID=$(curl -fsSL -X POST "$API_BASE/releases" \
-          -H "Authorization: token $FORGEJO_TOKEN" \
-          -H "Content-Type: application/json" \
-          -d "$PAYLOAD" | jq -r '.id')
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" | jq -r '.id')
 
           for asset in "$stage_dir"/*.jar "$stage_dir"/*.zip; do
             [ -e "$asset" ] || continue
