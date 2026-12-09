@@ -65,7 +65,7 @@ jobs:
           cp dist/*.zip "$stage_dir/"
 
   create-release:
-    needs: [build, package]
+    needs: package
     runs-on: linux-x64
 
     steps:
