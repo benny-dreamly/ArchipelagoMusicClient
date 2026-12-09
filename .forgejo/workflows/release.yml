@@ -11,9 +11,6 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
-
 jobs:
   build:
     uses: ./.forgejo/workflows/build_jar.yml
