@@ -33,7 +33,12 @@ jobs:
           #   bundle_name: windows-x64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone "${{ github.server_url }}/${{ github.repository }}.git" .
+          git checkout "${{ github.sha }}"
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5
@@ -52,34 +57,26 @@ jobs:
         shell: bash
         run: bash ./gradlew packageApp -PappVersion=${{ steps.version.outputs.version_no_v }}
 
-      - name: Zip the bundle
+      - name: Zip and stage the bundle on VPS host
         shell: bash
         run: |
           set -euo pipefail
-          cd build/pkg
-          dir=$(ls -1 | head -n 1)
-          mkdir -p ../../dist
-          # -y keeps symlinks; jar/Compress-Archive-style tools mangle them and
-          # strip exec bits off the launcher, which breaks the bundle.
-          zip -ry "../../dist/ArchipelagoMusicClient-${{ steps.version.outputs.version_no_v }}-${{ matrix.bundle_name }}.zip" "$dir"
-
-      - name: Upload bundle artifact
-        uses: actions/upload-artifact@v3
-        with:
-          name: MusicPlayer-${{ matrix.bundle_name }}
-          path: dist/*.zip
+          stage_dir="/tmp/forgejo-release-stage/${{ github.run_id }}"
+          mkdir -p ../../dist "$stage_dir"
+          (
+            cd build/pkg
+            dir=$(ls -1 | head -n 1)
+            # -y keeps symlinks; jar/Compress-Archive-style tools mangle them and
+            # strip exec bits off the launcher, which breaks the bundle.
+            zip -ry "../../dist/ArchipelagoMusicClient-${{ steps.version.outputs.version_no_v }}-${{ matrix.bundle_name }}.zip" "$dir"
+          )
+          cp dist/*.zip "$stage_dir/"
 
   create-release:
     needs: [build, package]
     runs-on: linux-x64
 
     steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v3
-        with:
-          pattern: 'MusicPlayer-*'
-          path: ./artifacts
-
       - name: Strip leading v from version
         id: strip_v
         run: |
@@ -90,12 +87,18 @@ jobs:
         id: jarinfo
         run: |
           set -euo pipefail
-          file=$(ls artifacts/MusicPlayer-JAR/*.jar | head -n 1)
-          echo "jar_file=$file" >> $GITHUB_OUTPUT
+          stage_dir="/tmp/forgejo-release-stage/${{ github.run_id }}"
+          file=$(find "$stage_dir" -maxdepth 1 -name '*.jar' | head -n 1)
+          if [ -z "${file:-}" ]; then
+            file=$(ls build/libs/*-all.jar 2>/dev/null | head -n 1 || true)
+          fi
+          echo "jar_file=${file:-}" >> $GITHUB_OUTPUT
 
-          # Extract version between the first '-' and '-all'
-          # Example: ArchipelagoMusicClient-3.0-all.jar -> 3.0
-          version=$(basename "$file" | sed -E 's/^.*-([0-9]+\.[0-9]+.*)-all\.jar$/\1/')
+          if [ -n "${file:-}" ]; then
+            version=$(basename "$file" | sed -E 's/^.*-([0-9]+\.[0-9]+.*)-all\.jar$/\1/')
+          else
+            version="${{ steps.strip_v.outputs.version_no_v }}"
+          fi
           echo "version=$version" >> $GITHUB_OUTPUT
 
       - name: Create draft release and upload assets
@@ -127,17 +130,17 @@ jobs:
           )
 
           PAYLOAD=$(jq -nc \
-            --arg tag "$TAG_NAME" \
-            --arg name "$REL_TITLE" \
-            --arg body "$BODY" \
-            '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}')
+          --arg tag "$TAG_NAME" \
+          --arg name "$REL_TITLE" \
+          --arg body "$BODY" \
+          '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}')
 
           REL_ID=$(curl -fsSL -X POST "$API_BASE/releases" \
-            -H "Authorization: token $FORGEJO_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "$PAYLOAD" | jq -r '.id')
+          -H "Authorization: token $FORGEJO_TOKEN" \
+          -H "Content-Type: application/json" \
+          -d "$PAYLOAD" | jq -r '.id')
 
-          for asset in artifacts/MusicPlayer-JAR/*.jar artifacts/MusicPlayer-*/*.zip; do
+          for asset in "$stage_dir"/*.jar "$stage_dir"/*.zip; do
             [ -e "$asset" ] || continue
             fname=$(basename "$asset")
             curl -fsSL -X POST "$API_BASE/releases/$REL_ID/assets?name=$fname" \
@@ -145,3 +148,5 @@ jobs:
               -H "Content-Type: application/octet-stream" \
               --data-binary @"$asset" > /dev/null
           done
+
+          rm -rf "$stage_dir"
