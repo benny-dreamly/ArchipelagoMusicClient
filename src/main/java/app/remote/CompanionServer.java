@@ -24,8 +24,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -69,6 +71,7 @@ public final class CompanionServer {
         httpServer.setExecutor(httpPool);
         httpServer.start();
 
+        CountDownLatch wsReady = new CountDownLatch(1);
         wsServer = new WebSocketServer(new InetSocketAddress(wsPort)) {
             @Override
             public void onOpen(WebSocket conn, ClientHandshake handshake) {
@@ -105,9 +108,13 @@ public final class CompanionServer {
             @Override
             public void onStart() {
                 LOGGER.info("Companion: websocket server up on port {}", wsPort);
+                wsReady.countDown();
             }
         };
         wsServer.start();
+        if (!wsReady.await(5, TimeUnit.SECONDS)) {
+            throw new IOException("WebSocket server did not start on port " + wsPort);
+        }
 
         LOGGER.info("Companion server started. HTTP on port {}, websocket on port {}.",
                 httpPort, wsPort);

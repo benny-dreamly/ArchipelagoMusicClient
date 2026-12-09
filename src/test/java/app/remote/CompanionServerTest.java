@@ -61,7 +61,7 @@ class CompanionServerTest {
         CountDownLatch broadcastLatch = new CountDownLatch(1);
         AtomicReference<String> receivedState = new AtomicReference<>();
         WebSocketClient client = client(wsPort, receivedState, broadcastLatch);
-        client.connectBlocking();
+        assertTrue(client.connectBlocking(), "websocket client should connect");
         awaitActivePhone();
 
         assertTrue(server.hasClients());
@@ -102,7 +102,7 @@ class CompanionServerTest {
         CountDownLatch ignored = new CountDownLatch(1);
         AtomicReference<String> state = new AtomicReference<>();
         WebSocketClient client = client(wsPort, state, ignored);
-        client.connectBlocking();
+        assertTrue(client.connectBlocking(), "websocket client should connect");
 
         client.send("{\"type\":\"event\",\"event\":\"position\",\"positionMs\":9000}");
         assertTrue(eventLatch.await(3, TimeUnit.SECONDS));
@@ -126,7 +126,7 @@ class CompanionServerTest {
         CountDownLatch firstMessage = new CountDownLatch(1);
         AtomicReference<String> first = new AtomicReference<>();
         WebSocketClient firstClient = client(wsPort, first, firstMessage);
-        firstClient.connectBlocking();
+        assertTrue(firstClient.connectBlocking(), "first websocket client should connect");
 
         awaitActivePhone();
         assertTrue(server.hasActivePhone());
@@ -134,7 +134,7 @@ class CompanionServerTest {
         CountDownLatch secondMessage = new CountDownLatch(1);
         AtomicReference<String> second = new AtomicReference<>();
         WebSocketClient secondClient = client(wsPort, second, secondMessage);
-        secondClient.connectBlocking();
+        assertTrue(secondClient.connectBlocking(), "second websocket client should connect");
 
         String command = "{\"type\":\"command\",\"cmd\":\"play\",\"streamPath\":\"/stream/x.mp3\"}";
         server.send(command);
