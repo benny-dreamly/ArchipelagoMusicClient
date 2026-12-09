@@ -64,7 +64,7 @@ jobs:
           zip -ry "../../dist/ArchipelagoMusicClient-${{ steps.version.outputs.version_no_v }}-${{ matrix.bundle_name }}.zip" "$dir"
 
       - name: Upload bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v3
         with:
           name: MusicPlayer-${{ matrix.bundle_name }}
           path: dist/*.zip
@@ -75,7 +75,7 @@ jobs:
 
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v3
         with:
           pattern: 'MusicPlayer-*'
           path: ./artifacts
