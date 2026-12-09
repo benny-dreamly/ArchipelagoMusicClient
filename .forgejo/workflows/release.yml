@@ -12,14 +12,7 @@ on:
       - 'v*'
 
 jobs:
-  build:
-    uses: ./.forgejo/workflows/build_jar.yml
-
-  # jpackage cannot cross-compile, so each OS builds its own bundle. The
-  # resulting .app (macOS), .exe app-image (Windows), and Linux app are
-  # zipped and attached to the draft release.
   package:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -40,11 +33,9 @@ jobs:
           git clone "${{ github.server_url }}/${{ github.repository }}.git" .
           git checkout "${{ github.sha }}"
 
-      - name: Set up JDK 25
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 25
+      - name: Verify Java on host
+        shell: bash
+        run: java -version
 
       - name: Strip leading v from version
         id: version
@@ -53,16 +44,17 @@ jobs:
           ver="${{ github.event.inputs.version || github.ref_name }}"
           echo "version_no_v=${ver#v}" >> $GITHUB_OUTPUT
 
-      - name: Build packaged app (jpackage)
+      - name: Build JAR and packaged app (jpackage)
         shell: bash
-        run: bash ./gradlew packageApp -PappVersion=${{ steps.version.outputs.version_no_v }}
+        run: bash ./gradlew clean build packageApp -PappVersion=${{ steps.version.outputs.version_no_v }}
 
-      - name: Zip and stage the bundle on VPS host
+      - name: Zip and stage JAR and bundle on host
         shell: bash
         run: |
           set -euo pipefail
           stage_dir="/tmp/forgejo-release-stage/${{ github.run_id }}"
-          mkdir -p ../../dist "$stage_dir"
+          mkdir -p dist "$stage_dir"
+          cp build/libs/*-all.jar "$stage_dir/"
           (
             cd build/pkg
             dir=$(ls -1 | head -n 1)
