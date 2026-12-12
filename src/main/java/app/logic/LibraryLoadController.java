@@ -121,6 +121,7 @@ public class LibraryLoadController {
                     saveBrowseFolder(null); // clear stale remembered folder so we can fall back to the normal library
                 }
                 applyFailureControls();
+                connectionPanel.setStatus("No music found in " + folder.getName());
                 showError("No Music Found", "Folder scan found nothing",
                         "No .mp3, .m4a or .wav files were found in: " + folder.getAbsolutePath());
                 return;
@@ -159,6 +160,7 @@ public class LibraryLoadController {
                 saveBrowseFolder(null); // clear stale remembered folder so the normal library restores
             }
             applyFailureControls();
+            connectionPanel.setStatus("Folder scan failed");
 
             String detail = err == null ? "Unknown error"
                     : (err.getMessage() == null || err.getMessage().isBlank()
@@ -197,10 +199,12 @@ public class LibraryLoadController {
 
     private Task<LoadResult> createLoadTask() {
         final int generation = host.state().loadGeneration().get();
+        final File gameFolder = getConfigDir();
+        final File albumConfigFile = getAlbumConfigFile();
         Task<LoadResult> loadTask = new Task<>() {
             @Override
             protected LoadResult call() throws Exception {
-                return libraryLoadService.loadGameLibrary(getConfigDir());
+                return libraryLoadService.loadGameLibrary(gameFolder);
             }
         };
 
@@ -236,7 +240,7 @@ public class LibraryLoadController {
             applyPendingPlayedSongs(state);
 
             treeController.installTreeCellFactory();
-            applyAlbumFolderFallbacks(state);
+            applyAlbumFolderFallbacks(state, albumConfigFile);
 
             // add fallback album to unlocked albums
             for (Album album : state.albums()) {
@@ -311,14 +315,13 @@ public class LibraryLoadController {
         }
     }
 
-    private void applyAlbumFolderFallbacks(SessionState state) {
+    private void applyAlbumFolderFallbacks(SessionState state, File configFile) {
         boolean anyMissingPaths = state.albums().stream().anyMatch(a -> a.getFolderPath() == null
                 || a.getFolderPath().isBlank());
         if (!anyMissingPaths) {
             return;
         }
         Map<String, String> albumFolders = new HashMap<>();
-        File configFile = getAlbumConfigFile();
         if (configFile.exists()) {
             try (Reader reader = new FileReader(configFile, StandardCharsets.UTF_8)) {
                 java.lang.reflect.Type type = new com.google.gson.reflect.TypeToken<Map<String, String>>() {

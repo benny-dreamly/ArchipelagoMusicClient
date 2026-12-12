@@ -107,7 +107,6 @@ public class MusicAppDemo extends Application implements AppContext {
     private LibraryController libraryController;
 
     // library loading (disk/resources -> albums)
-    private final LibraryLoadService libraryLoadService = new LibraryLoadService();
     private LibraryLoadController libraryLoadController;
 
     // various fields and stuff for the UI (the others are above or locally defined)
@@ -199,7 +198,7 @@ public class MusicAppDemo extends Application implements AppContext {
                         return MusicAppDemo.this.albumMusicRoots();
                     }
                 },
-                libraryLoadService, albumOrderManager, playback, companion,
+                new LibraryLoadService(), albumOrderManager, playback, companion,
                 treeController, libraryController, playerPanel, connectionPanel, treeView);
 
         File savedBrowse = libraryController.savedBrowseFolder();
@@ -333,14 +332,6 @@ public class MusicAppDemo extends Application implements AppContext {
         libraryLoadController.reloadGameLibrary();
     }
 
-    /**
-     * Loads a local folder into a playable library without any Archipelago
-     * manual. Disconnects (offline mode), clears the previous library, and scans
-     * the folder on a background thread.
-     */
-    private void browseFolder(File folder) {
-        libraryLoadController.browseFolder(folder);
-    }
 
     private void onGoalProgressChanged() {
         Platform.runLater(() -> refreshTree());
