@@ -132,11 +132,36 @@ public class SessionState {
         this.pendingPlayedGeneration = pendingPlayedGeneration;
     }
 
+    /** Stores a played-songs snapshot that arrived before the goal manager was ready. */
+    public void setPendingPlayedSnapshot(Set<String> songs, String slot, int generation) {
+        this.pendingPlayedSongs = songs;
+        this.pendingPlayedSlot = slot;
+        this.pendingPlayedSnapshotReceived = (slot != null);
+        this.pendingPlayedGeneration = generation;
+    }
+
     /** Clears the deferred played-songs snapshot after it has been applied or discarded. */
     public void clearPendingPlayedSnapshot() {
         pendingPlayedSongs = Collections.emptySet();
         pendingPlayedSlot = null;
         pendingPlayedSnapshotReceived = false;
         pendingPlayedGeneration = -1;
+    }
+
+    /**
+     * Clears the loaded library and progress state so a fresh load can repopulate it.
+     * Keeps the load generation and offline mode, which are managed by the caller.
+     */
+    public void clearLoadedLibrary() {
+        albums.clear();
+        bonusLocations.clear();
+        unlockManager.getUnlockedAlbums().clear();
+        unlockManager.getUnlockedSongs().clear();
+        unlockManager.getEnabledSets().clear();
+        unlockManager.getEnabledAlbums().clear();
+        goalManager = null;
+        library = null;
+        queueManager = null;
+        clearPendingPlayedSnapshot();
     }
 }

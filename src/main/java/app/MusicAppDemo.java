@@ -68,7 +68,6 @@ import java.nio.charset.StandardCharsets;
 
 import java.util.List;
 import java.util.Set;
-import java.util.Collections;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.ArrayList;
@@ -428,10 +427,7 @@ public class MusicAppDemo extends Application implements AppContext {
                     LOGGER.warn("Discarding deferred played songs: slot mismatch (expected={}, current={})",
                             sessionState.pendingPlayedSlot(), client != null ? client.getSlot() : "null");
                 }
-                sessionState.setPendingPlayedSongs(Collections.emptySet());
-                sessionState.setPendingPlayedSlot(null);
-                sessionState.setPendingPlayedSnapshotReceived(false);
-                sessionState.setPendingPlayedGeneration(-1);
+                sessionState.clearPendingPlayedSnapshot();
             }
 
             treeController.installTreeCellFactory();
@@ -527,19 +523,8 @@ public class MusicAppDemo extends Application implements AppContext {
         playback.resetTrack();
 
         // Clear old state before reloading
-        sessionState.albums().clear();
-        sessionState.unlockManager().getUnlockedAlbums().clear();
-        sessionState.unlockManager().getUnlockedSongs().clear();
-        sessionState.unlockManager().getEnabledSets().clear();
-        sessionState.unlockManager().getEnabledAlbums().clear();
+        sessionState.clearLoadedLibrary();
         albumOrderManager.clearAlbumOrderCache();
-        sessionState.setGoalManager(null);
-        sessionState.setLibrary(null);
-        sessionState.setQueueManager(null);
-        sessionState.setPendingPlayedSongs(Collections.emptySet());
-        sessionState.setPendingPlayedSlot(null);
-        sessionState.setPendingPlayedSnapshotReceived(false);
-        sessionState.setPendingPlayedGeneration(-1);
         playerPanel.clearQueueDisplay();
         playerPanel.clearPlaybackState();
         playerPanel.setCurrentSongLabel("Loading...");
@@ -580,21 +565,9 @@ public class MusicAppDemo extends Application implements AppContext {
         // Stop and dispose current playback
         playback.resetTrack();
 
-        // Clear old state before loading the scanned sessionState.library()
-        sessionState.albums().clear();
-        sessionState.bonusLocations().clear();
-        sessionState.unlockManager().getUnlockedAlbums().clear();
-        sessionState.unlockManager().getUnlockedSongs().clear();
-        sessionState.unlockManager().getEnabledSets().clear();
-        sessionState.unlockManager().getEnabledAlbums().clear();
+        // Clear old state before loading the scanned library
+        sessionState.clearLoadedLibrary();
         albumOrderManager.clearAlbumOrderCache();
-        sessionState.setGoalManager(null);
-        sessionState.setLibrary(null);
-        sessionState.setQueueManager(null);
-        sessionState.setPendingPlayedSongs(Collections.emptySet());
-        sessionState.setPendingPlayedSlot(null);
-        sessionState.setPendingPlayedSnapshotReceived(false);
-        sessionState.setPendingPlayedGeneration(-1);
         playerPanel.clearQueueDisplay();
         playerPanel.clearPlaybackState();
         playerPanel.setCurrentSongLabel("Scanning...");
@@ -1164,9 +1137,6 @@ public class MusicAppDemo extends Application implements AppContext {
     }
 
     public void setPendingPlayedSongs(Set<String> songs, String slot, int generation) {
-        this.sessionState.setPendingPlayedSongs(songs);
-        this.sessionState.setPendingPlayedSlot(slot);
-        this.sessionState.setPendingPlayedSnapshotReceived((slot != null));
-        this.sessionState.setPendingPlayedGeneration(generation);
+        sessionState.setPendingPlayedSnapshot(songs, slot, generation);
     }
 }
