@@ -14,19 +14,15 @@ import app.archipelago.SlotDataHelper;
 import app.logic.FolderScanner;
 import app.logic.GoalManager;
 import app.logic.LibraryController;
+import app.logic.LibraryLoadService;
+import app.logic.LoadResult;
 import app.logic.QueueManager;
 import app.logic.SessionState;
 import app.logic.SessionRestoreController;
 import app.logic.UnlockManager;
 import app.player.Album;
-import app.player.AlbumConverter;
 import app.player.PlaybackController;
 import app.player.Song;
-import app.player.json.AlbumMetadata;
-import app.player.json.AlbumMetadataLoader;
-import app.player.json.LibraryLoader;
-import app.player.json.MusicLibraryLoader;
-import app.player.json.SongJSON;
 import app.player.ui.AlbumArtPanel;
 import app.player.ui.ConnectionPanel;
 import app.player.ui.PlayerControlsController;
@@ -63,14 +59,13 @@ import javafx.util.Duration;
 import java.io.File;
 import java.io.FileReader;
 import java.io.Reader;
-import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
+import java.lang.reflect.Type;
 
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
 import java.util.HashMap;
-import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
@@ -124,6 +119,9 @@ public class MusicAppDemo extends Application implements AppContext {
 
     // library maintenance actions
     private LibraryController libraryController;
+
+    // library loading (disk/resources -> albums)
+    private final LibraryLoadService libraryLoadService = new LibraryLoadService();
 
     // various fields and stuff for the UI (the others are above or locally defined)
     private ConnectionPanel connectionPanel;
@@ -324,64 +322,13 @@ public class MusicAppDemo extends Application implements AppContext {
         }
     }
 
-    private record LoadResult(List<Album> albums, boolean usingMusicLibrary, List<String> bonusLocations) {}
 
     private Task<LoadResult> getLoadTask() {
         final int generation = sessionState.loadGeneration().get();
         Task<LoadResult> loadTask = new Task<>() {
             @Override
             protected LoadResult call() throws Exception {
-                File gameFolder = getConfigDir();
-                File musicLibraryFile = new File(gameFolder, "music_library.json");
-                File localLocations = new File(gameFolder, "locations.json");
-                MusicLibraryLoader musicLoader = new MusicLibraryLoader();
-                LibraryLoader loader = new LibraryLoader();
-
-                // Primary: music_library.json (new hierarchical format). The user's
-                // own data — in either format — must win over the bundled sample.
-                if (musicLibraryFile.exists()) {
-                    try {
-                        List<Album> loaded = musicLoader.loadFromFile(musicLibraryFile);
-                        List<String> bonus = new ArrayList<>(musicLoader.loadBonusLocations(musicLibraryFile));
-                        return new LoadResult(loaded, true, bonus);
-                    } catch (Exception e) {
-                        LOGGER.warn("Failed to load music_library.json, trying locations.json", e);
-                    }
-                }
-
-                // Legacy: locations.json in the game folder (flat format)
-                if (localLocations.exists()) {
-                    try (Reader reader = new FileReader(localLocations, StandardCharsets.UTF_8)) {
-                        List<SongJSON> rawSongs = loader.loadSongsFromReader(reader);
-                        Map<String, AlbumMetadata> metadata = AlbumMetadataLoader.loadAlbumMetadata(gameFolder);
-                        AlbumConverter converter = new AlbumConverter(metadata);
-                        List<Album> result = converter.convert(rawSongs);
-                        List<String> bonus = new ArrayList<>(converter.getBonusLocations());
-                        LOGGER.info("Loaded {} albums from locations.json in game folder", result.size());
-                        return new LoadResult(result, false, bonus);
-                    } catch (Exception e) {
-                        LOGGER.warn("Failed to load locations.json in game folder, falling back to bundled sample", e);
-                    }
-                }
-
-                // Fallback: bundled music_library.json (current sample), so a fresh
-                // install or a game without per-game config still loads a sample library.
-                try {
-                    List<Album> loaded = musicLoader.loadFromResource("/music_library.json");
-                    List<String> bonus = new ArrayList<>(musicLoader.loadBonusLocationsResource("/music_library.json"));
-                    LOGGER.info("No music_library.json or locations.json in game folder; using bundled sample library");
-                    return new LoadResult(loaded, true, bonus);
-                } catch (Exception e) {
-                    LOGGER.warn("Bundled music_library.json unavailable, falling back to bundled locations.json", e);
-                }
-
-                // Fallback: bundled locations.json (legacy sample)
-                List<SongJSON> rawSongs = loader.loadSongs("/locations.json");
-                Map<String, AlbumMetadata> metadata = AlbumMetadataLoader.loadAlbumMetadata(gameFolder);
-                AlbumConverter converter = new AlbumConverter(metadata);
-                List<Album> result = converter.convert(rawSongs);
-                List<String> bonus = new ArrayList<>(converter.getBonusLocations());
-                return new LoadResult(result, false, bonus);
+                return libraryLoadService.loadGameLibrary(getConfigDir());
             }
         };
 
