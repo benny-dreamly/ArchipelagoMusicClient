@@ -15,6 +15,7 @@ import app.logic.FolderScanner;
 import app.logic.GoalManager;
 import app.logic.LibraryController;
 import app.logic.QueueManager;
+import app.logic.SessionState;
 import app.logic.SessionRestoreController;
 import app.logic.UnlockManager;
 import app.player.Album;
@@ -71,7 +72,6 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.ArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
@@ -97,19 +97,8 @@ public class MusicAppDemo extends Application implements AppContext {
 
     public static final Logger LOGGER = LoggerFactory.getLogger(MusicAppDemo.class);
 
-    private final List<Album> albums = new ArrayList<>();
-    private final List<String> bonusLocations = new ArrayList<>();
-    private final UnlockManager unlockManager = new UnlockManager(this::refreshTree);
-    private GoalManager goalManager;
-    private Set<String> pendingPlayedSongs = Collections.emptySet();
-    private String pendingPlayedSlot;
-    private boolean pendingPlayedSnapshotReceived;
-    private int pendingPlayedGeneration = -1;
-    private boolean usingMusicLibrary = false;
-    private boolean offlineMode = false;
-    private final AtomicInteger loadGeneration = new AtomicInteger(0);
+    private final SessionState sessionState = new SessionState(this::refreshTree);
     private SessionRestoreController sessionRestore;
-    private AlbumLibrary library;
 
     private AlbumOrderManager albumOrderManager;
     private StateManager stateManager;
@@ -121,7 +110,6 @@ public class MusicAppDemo extends Application implements AppContext {
     private ItemListener itemListener;
     private EnergyLinkListener energyLinkListener;
 
-    private QueueManager queueManager;
 
     // playback
     private PlaybackController playback;
@@ -340,7 +328,7 @@ public class MusicAppDemo extends Application implements AppContext {
     private record LoadResult(List<Album> albums, boolean usingMusicLibrary, List<String> bonusLocations) {}
 
     private Task<LoadResult> getLoadTask() {
-        final int generation = loadGeneration.get();
+        final int generation = sessionState.loadGeneration().get();
         Task<LoadResult> loadTask = new Task<>() {
             @Override
             protected LoadResult call() throws Exception {
@@ -400,24 +388,26 @@ public class MusicAppDemo extends Application implements AppContext {
 
         loadTask.setOnSucceeded(_ -> {
             LoadResult result = loadTask.getValue();
-            if (generation != loadGeneration.get()) return; // stale load — discard
+            if (generation != sessionState.loadGeneration().get()) return; // stale load — discard
 
-            albums.addAll(result.albums());
-            usingMusicLibrary = result.usingMusicLibrary();
-            bonusLocations.clear();
-            bonusLocations.addAll(result.bonusLocations());
+            sessionState.albums().addAll(result.albums());
+            sessionState.setUsingMusicLibrary(result.usingMusicLibrary());
+            sessionState.bonusLocations().clear();
+            sessionState.bonusLocations().addAll(result.bonusLocations());
 
-            if (!usingMusicLibrary) {
-                generateDefaultAlbumFolders(albums);
+            if (!sessionState.isUsingMusicLibrary()) {
+                generateDefaultAlbumFolders(sessionState.albums());
             }
 
             // initialize AlbumLibrary now we've added the albums and they exist
-            library = new AlbumLibrary(albums);
-            queueManager = new QueueManager(library, unlockManager);
-            goalManager = new GoalManager(unlockManager, albums, this::onGoalProgressChanged);
+            sessionState.setLibrary(new AlbumLibrary(sessionState.albums()));
+            sessionState.setQueueManager(
+                    new QueueManager(sessionState.library(), sessionState.unlockManager()));
+            sessionState.setGoalManager(new GoalManager(
+                    sessionState.unlockManager(), sessionState.albums(), this::onGoalProgressChanged));
             // Seed locally-tracked plays; a later server response replaces them (strict
             // separation so offline listening never inflates a slot's server state).
-            goalManager.loadFromLocal(PlayHistoryStore.load());
+            sessionState.goalManager().loadFromLocal(PlayHistoryStore.load());
 
             // Re-apply slot data against the populated album list in case the
             // connection callback fired before the library finished loading.
@@ -429,25 +419,26 @@ public class MusicAppDemo extends Application implements AppContext {
             }
 
             // Apply any played-songs snapshot that arrived before GoalManager was ready
-            if (pendingPlayedSnapshotReceived && pendingPlayedGeneration == loadGeneration.get()) {
-                if (client != null && client.isConnected() && pendingPlayedSlot != null
-                        && pendingPlayedSlot.equals(String.valueOf(client.getSlot()))) {
-                    goalManager.loadFromServer(pendingPlayedSongs, client);
+            if (sessionState.isPendingPlayedSnapshotReceived()
+                    && sessionState.pendingPlayedGeneration() == sessionState.loadGeneration().get()) {
+                if (client != null && client.isConnected() && sessionState.pendingPlayedSlot() != null
+                        && sessionState.pendingPlayedSlot().equals(String.valueOf(client.getSlot()))) {
+                    sessionState.goalManager().loadFromServer(sessionState.pendingPlayedSongs(), client);
                 } else {
                     LOGGER.warn("Discarding deferred played songs: slot mismatch (expected={}, current={})",
-                            pendingPlayedSlot, client != null ? client.getSlot() : "null");
+                            sessionState.pendingPlayedSlot(), client != null ? client.getSlot() : "null");
                 }
-                pendingPlayedSongs = Collections.emptySet();
-                pendingPlayedSlot = null;
-                pendingPlayedSnapshotReceived = false;
-                pendingPlayedGeneration = -1;
+                sessionState.setPendingPlayedSongs(Collections.emptySet());
+                sessionState.setPendingPlayedSlot(null);
+                sessionState.setPendingPlayedSnapshotReceived(false);
+                sessionState.setPendingPlayedGeneration(-1);
             }
 
             treeController.installTreeCellFactory();
 
             // Fallback: load albumFolders.json for albums without a path from music_library.json
             {
-                boolean anyMissingPaths = albums.stream().anyMatch(a -> a.getFolderPath() == null
+                boolean anyMissingPaths = sessionState.albums().stream().anyMatch(a -> a.getFolderPath() == null
                         || a.getFolderPath().isBlank());
                 if (anyMissingPaths) {
                     Map<String, String> albumFolders = new HashMap<>();
@@ -463,7 +454,7 @@ public class MusicAppDemo extends Application implements AppContext {
                         }
                     }
 
-                    for (Album album : albums) {
+                    for (Album album : sessionState.albums()) {
                         if (album.getFolderPath() == null || album.getFolderPath().isBlank()) {
                             String path = albumFolders.get(album.getName());
                             if (path != null && !path.isBlank()) {
@@ -475,11 +466,12 @@ public class MusicAppDemo extends Application implements AppContext {
             }
 
             // add fallback album to unlocked albums
-            for (Album album : albums) {
+            for (Album album : sessionState.albums()) {
                 if ("Songs".equals(album.getName())) {
-                    unlockManager.getUnlockedAlbums().add("Songs");
-                    unlockManager.getEnabledAlbums().add("Songs");
-                    unlockManager.getEnabledSets().add(album.getType()); // optional: allow its songs to appear
+                    sessionState.unlockManager().getUnlockedAlbums().add("Songs");
+                    sessionState.unlockManager().getEnabledAlbums().add("Songs");
+                    // optional: allow its songs to appear
+                    sessionState.unlockManager().getEnabledSets().add(album.getType());
                     break;
                 }
             }
@@ -490,7 +482,7 @@ public class MusicAppDemo extends Application implements AppContext {
             refreshTree(); // populate TreeView after loading
 
             // If offline mode was activated before load finished, apply it now
-            if (offlineMode) {
+            if (sessionState.isOfflineMode()) {
                 applyOfflineUnlocks();
             }
 
@@ -504,21 +496,21 @@ public class MusicAppDemo extends Application implements AppContext {
         });
 
         loadTask.setOnFailed(_ -> {
-            if (generation != loadGeneration.get()) return; // stale load — discard
+            if (generation != sessionState.loadGeneration().get()) return; // stale load — discard
             Throwable err = loadTask.getException();
             LOGGER.error("Library load task failed", err);
-            // Discard buffered item events — library failed to load
+            // Discard buffered item events — sessionState.library() failed to load
             if (itemListener != null) {
                 itemListener.discardBuffer();
             }
             // Re-enable safe controls on failure; keep playback/queue controls
-            // disabled when library or queueManager is null to avoid NPE on dereference
+            // disabled when sessionState.library() or sessionState.queueManager() is null to avoid NPE on dereference
             applyFailureControls();
 
             String detail = err == null ? "Unknown error"
                     : (err.getMessage() == null || err.getMessage().isBlank()
                     ? err.getClass().getSimpleName() : err.getMessage());
-            showError("Library Load Failed", "Could not load the music library", detail);
+            showError("Library Load Failed", "Could not load the music sessionState.library()", detail);
         });
         return loadTask;
     }
@@ -529,25 +521,25 @@ public class MusicAppDemo extends Application implements AppContext {
         if (itemListener != null) {
             itemListener.setLibraryLoading(true);
         }
-        loadGeneration.incrementAndGet(); // invalidate any in-flight load task
+        sessionState.loadGeneration().incrementAndGet(); // invalidate any in-flight load task
         companion.stop();
         // Stop and dispose current playback
         playback.resetTrack();
 
         // Clear old state before reloading
-        albums.clear();
-        unlockManager.getUnlockedAlbums().clear();
-        unlockManager.getUnlockedSongs().clear();
-        unlockManager.getEnabledSets().clear();
-        unlockManager.getEnabledAlbums().clear();
+        sessionState.albums().clear();
+        sessionState.unlockManager().getUnlockedAlbums().clear();
+        sessionState.unlockManager().getUnlockedSongs().clear();
+        sessionState.unlockManager().getEnabledSets().clear();
+        sessionState.unlockManager().getEnabledAlbums().clear();
         albumOrderManager.clearAlbumOrderCache();
-        goalManager = null;
-        library = null;
-        queueManager = null;
-        pendingPlayedSongs = Collections.emptySet();
-        pendingPlayedSlot = null;
-        pendingPlayedSnapshotReceived = false;
-        pendingPlayedGeneration = -1;
+        sessionState.setGoalManager(null);
+        sessionState.setLibrary(null);
+        sessionState.setQueueManager(null);
+        sessionState.setPendingPlayedSongs(Collections.emptySet());
+        sessionState.setPendingPlayedSlot(null);
+        sessionState.setPendingPlayedSnapshotReceived(false);
+        sessionState.setPendingPlayedGeneration(-1);
         playerPanel.clearQueueDisplay();
         playerPanel.clearPlaybackState();
         playerPanel.setCurrentSongLabel("Loading...");
@@ -568,9 +560,9 @@ public class MusicAppDemo extends Application implements AppContext {
     }
 
     /**
-     * Loads a local folder into a playable library without any Archipelago
-     * manual. Disconnects (offline mode), clears the previous library, and scans
-     * the folder on a background thread. Synthetic albums are fully unlocked so
+     * Loads a local folder into a playable sessionState.library() without any Archipelago
+     * manual. Disconnects (offline mode), clears the previous sessionState.library(), and scans
+     * the folder on a background thread. Synthetic sessionState.albums() are fully unlocked so
      * every scanned song is immediately playable.
      */
     private void browseFolder(File folder) {
@@ -582,27 +574,27 @@ public class MusicAppDemo extends Application implements AppContext {
         if (itemListener != null) {
             itemListener.setLibraryLoading(true);
         }
-        loadGeneration.incrementAndGet(); // invalidate any in-flight load task
+        sessionState.loadGeneration().incrementAndGet(); // invalidate any in-flight load task
         companion.stop();
 
         // Stop and dispose current playback
         playback.resetTrack();
 
-        // Clear old state before loading the scanned library
-        albums.clear();
-        bonusLocations.clear();
-        unlockManager.getUnlockedAlbums().clear();
-        unlockManager.getUnlockedSongs().clear();
-        unlockManager.getEnabledSets().clear();
-        unlockManager.getEnabledAlbums().clear();
+        // Clear old state before loading the scanned sessionState.library()
+        sessionState.albums().clear();
+        sessionState.bonusLocations().clear();
+        sessionState.unlockManager().getUnlockedAlbums().clear();
+        sessionState.unlockManager().getUnlockedSongs().clear();
+        sessionState.unlockManager().getEnabledSets().clear();
+        sessionState.unlockManager().getEnabledAlbums().clear();
         albumOrderManager.clearAlbumOrderCache();
-        goalManager = null;
-        library = null;
-        queueManager = null;
-        pendingPlayedSongs = Collections.emptySet();
-        pendingPlayedSlot = null;
-        pendingPlayedSnapshotReceived = false;
-        pendingPlayedGeneration = -1;
+        sessionState.setGoalManager(null);
+        sessionState.setLibrary(null);
+        sessionState.setQueueManager(null);
+        sessionState.setPendingPlayedSongs(Collections.emptySet());
+        sessionState.setPendingPlayedSlot(null);
+        sessionState.setPendingPlayedSnapshotReceived(false);
+        sessionState.setPendingPlayedGeneration(-1);
         playerPanel.clearQueueDisplay();
         playerPanel.clearPlaybackState();
         playerPanel.setCurrentSongLabel("Scanning...");
@@ -621,7 +613,7 @@ public class MusicAppDemo extends Application implements AppContext {
         connectionPanel.setStatus("Scanning " + folder.getName() + "...");
         final String persistedBrowsePath = loadBrowseFolder();
 
-        final int generation = loadGeneration.get();
+        final int generation = sessionState.loadGeneration().get();
         Task<List<Album>> scanTask = new Task<>() {
             @Override
             protected List<Album> call() throws Exception {
@@ -630,7 +622,7 @@ public class MusicAppDemo extends Application implements AppContext {
         };
 
         scanTask.setOnSucceeded(_ -> {
-            if (generation != loadGeneration.get()) return; // stale scan — discard
+            if (generation != sessionState.loadGeneration().get()) return; // stale scan — discard
             List<Album> scanned = scanTask.getValue();
             if (scanned == null || scanned.isEmpty()) {
                 LOGGER.warn("No audio files found under {}", folder);
@@ -645,14 +637,16 @@ public class MusicAppDemo extends Application implements AppContext {
             }
 
             saveBrowseFolder(folder.getAbsolutePath()); // persist only once playable files are found
-            albums.addAll(scanned);
-            usingMusicLibrary = true;
-            bonusLocations.clear();
+            sessionState.albums().addAll(scanned);
+            sessionState.setUsingMusicLibrary(true);
+            sessionState.bonusLocations().clear();
 
-            library = new AlbumLibrary(albums);
-            queueManager = new QueueManager(library, unlockManager);
-            goalManager = new GoalManager(unlockManager, albums, this::onGoalProgressChanged);
-            goalManager.loadFromLocal(PlayHistoryStore.load());
+            sessionState.setLibrary(new AlbumLibrary(sessionState.albums()));
+            sessionState.setQueueManager(
+                    new QueueManager(sessionState.library(), sessionState.unlockManager()));
+            sessionState.setGoalManager(new GoalManager(
+                    sessionState.unlockManager(), sessionState.albums(), this::onGoalProgressChanged));
+            sessionState.goalManager().loadFromLocal(PlayHistoryStore.load());
 
             treeController.installTreeCellFactory();
             applyOfflineUnlocks();
@@ -661,12 +655,12 @@ public class MusicAppDemo extends Application implements AppContext {
             companion.start(List.of(folder));
             restoreLibraryControls();
             connectionPanel.setStatus("Browsing " + folder.getName()
-                    + " (" + albums.size() + " albums, "
-                    + albums.stream().mapToInt(a -> a.getSongs().size()).sum() + " tracks)");
+                    + " (" + sessionState.albums().size() + " sessionState.albums(), "
+                    + sessionState.albums().stream().mapToInt(a -> a.getSongs().size()).sum() + " tracks)");
         });
 
         scanTask.setOnFailed(_ -> {
-            if (generation != loadGeneration.get()) return; // stale scan — discard
+            if (generation != sessionState.loadGeneration().get()) return; // stale scan — discard
             Throwable err = scanTask.getException();
             LOGGER.error("Folder scan failed", err);
             if (itemListener != null) {
@@ -674,7 +668,7 @@ public class MusicAppDemo extends Application implements AppContext {
             }
             if (persistedBrowsePath != null
                     && persistedBrowsePath.equals(folder.getAbsolutePath())) {
-                saveBrowseFolder(null); // clear stale remembered folder so the normal library restores
+                saveBrowseFolder(null); // clear stale remembered folder so the normal sessionState.library() restores
             }
             applyFailureControls();
 
@@ -701,15 +695,16 @@ public class MusicAppDemo extends Application implements AppContext {
     }
 
     private void applyFailureControls() {
-        playerPanel.getLoadQueueBtn().setDisable(queueManager == null);
-        treeView.setDisable(library == null || queueManager == null);
-        playerPanel.getPlayButton().setDisable(library == null || queueManager == null);
-        playerPanel.getPauseButton().setDisable(library == null || queueManager == null);
-        playerPanel.getRepeatButton().setDisable(library == null || queueManager == null);
-        playerPanel.getSaveQueueBtn().setDisable(library == null || queueManager == null);
-        playerPanel.getShuffleQueueBtn().setDisable(library == null || queueManager == null);
-        playerPanel.getClearQueueBtn().setDisable(library == null || queueManager == null);
-        playerPanel.getRemoveSelectedBtn().setDisable(library == null || queueManager == null);
+        boolean noLibrary = sessionState.library() == null || sessionState.queueManager() == null;
+        playerPanel.getLoadQueueBtn().setDisable(sessionState.queueManager() == null);
+        treeView.setDisable(noLibrary);
+        playerPanel.getPlayButton().setDisable(noLibrary);
+        playerPanel.getPauseButton().setDisable(noLibrary);
+        playerPanel.getRepeatButton().setDisable(noLibrary);
+        playerPanel.getSaveQueueBtn().setDisable(noLibrary);
+        playerPanel.getShuffleQueueBtn().setDisable(noLibrary);
+        playerPanel.getClearQueueBtn().setDisable(noLibrary);
+        playerPanel.getRemoveSelectedBtn().setDisable(noLibrary);
         playerPanel.setCurrentSongLabel("Currently Playing: None");
     }
 
@@ -724,19 +719,19 @@ public class MusicAppDemo extends Application implements AppContext {
     }
 
     public void unlockAlbum(String albumName) {
-        unlockManager.unlockAlbum(albumName, albums);
+        sessionState.unlockManager().unlockAlbum(albumName, sessionState.albums());
     }
 
     public Set<String> getEnabledSets() {
-        return unlockManager.getEnabledSets();
+        return sessionState.unlockManager().getEnabledSets();
     }
 
     public void enableAlbumForDisplay(String albumName) {
-        unlockManager.enableAlbumForDisplay(albumName);
+        sessionState.unlockManager().enableAlbumForDisplay(albumName);
     }
 
     private List<File> albumMusicRoots() {
-        return albums.stream()
+        return sessionState.albums().stream()
                 .map(Album::getFolderPath)
                 .filter(path -> path != null && !path.isBlank())
                 .map(File::new)
@@ -760,7 +755,7 @@ public class MusicAppDemo extends Application implements AppContext {
     @Override
     public void updateQueueDisplay() {
         playerPanel.clearQueueDisplay();
-        for (Song s : queueManager.asList()) {
+        for (Song s : sessionState.queueManager().asList()) {
             playerPanel.addToQueueDisplay(s);
         }
         publishRemoteState();
@@ -768,11 +763,11 @@ public class MusicAppDemo extends Application implements AppContext {
     }
 
     public Set<String> getUnlockedSongs() {
-        return unlockManager.getUnlockedSongs();
+        return sessionState.unlockManager().getUnlockedSongs();
     }
 
     public Set<String> getUnlockedAlbums() {
-        return unlockManager.getUnlockedAlbums();
+        return sessionState.unlockManager().getUnlockedAlbums();
     }
 
     public void applySlotData() {
@@ -781,11 +776,11 @@ public class MusicAppDemo extends Application implements AppContext {
         JsonElement json = client.getSlotData();
         Map<String, Object> slotMap = parseSlotData(json);
 
-        unlockManager.applySlotData(slotMap, albums);
+        sessionState.unlockManager().applySlotData(slotMap, sessionState.albums());
     }
 
     private void enableOfflineMode() {
-        offlineMode = true;
+        sessionState.setOfflineMode(true);
 
         // Disconnect any active connection first
         if (client != null && (client.isConnected() || client.isReconnecting())) {
@@ -798,14 +793,14 @@ public class MusicAppDemo extends Application implements AppContext {
         connectionPanel.setStatus("Offline Mode");
         connectionPanel.setConnectionFieldsDisabled(true);
 
-        if (!albums.isEmpty()) {
+        if (!sessionState.albums().isEmpty()) {
             applyOfflineUnlocks();
         }
-        // If albums aren't loaded yet, applyOfflineUnlocks will be called in onSucceeded
+        // If sessionState.albums() aren't loaded yet, applyOfflineUnlocks will be called in onSucceeded
     }
 
     private void disableOfflineMode() {
-        offlineMode = false;
+        sessionState.setOfflineMode(false);
         connectionPanel.setStatus("Not connected");
         connectionPanel.setConnectionFieldsDisabled(false);
 
@@ -814,12 +809,12 @@ public class MusicAppDemo extends Application implements AppContext {
         }
 
         stateManager.clearUnlocks();
-        unlockManager.getEnabledAlbums().clear();
+        sessionState.unlockManager().getEnabledAlbums().clear();
         refreshTree();
     }
 
     private void applyOfflineUnlocks() {
-        unlockManager.applyOfflineUnlocks(albums);
+        sessionState.unlockManager().applyOfflineUnlocks(sessionState.albums());
     }
 
     private void applyDeathLinkEnabled(boolean enabled) {
@@ -919,7 +914,7 @@ public class MusicAppDemo extends Application implements AppContext {
         libraryController.ensureGameDefaults(gameFolder.get());
         reloadGameLibrary();
         // After the reload bumped the load generation, so the pending restore
-        // tracks the library load this connect kicked off.
+        // tracks the sessionState.library() load this connect kicked off.
         sessionRestore.arm(gameName, slot);
 
         client.setOnErrorCallback(ex -> {
@@ -997,12 +992,12 @@ public class MusicAppDemo extends Application implements AppContext {
 
     @Override
     public boolean offlineMode() {
-        return offlineMode;
+        return sessionState.isOfflineMode();
     }
 
     @Override
     public String lockedSongMessage(Song song, Album album) {
-        if (album != null && !unlockManager.isAlbumUnlocked(album.getName())) {
+        if (album != null && !sessionState.unlockManager().isAlbumUnlocked(album.getName())) {
             return song.getTitle() + " requires album " + album.getName() + " to be unlocked!";
         }
         return song.getTitle() + " is not unlocked yet!";
@@ -1010,47 +1005,47 @@ public class MusicAppDemo extends Application implements AppContext {
 
     @Override
     public Album albumForSong(Song song) {
-        return library == null ? null : library.getAlbumForSong(song);
+        return sessionState.library() == null ? null : sessionState.library().getAlbumForSong(song);
     }
 
     @Override
     public boolean canPlay(Song song, Album album) {
-        return unlockManager.canPlay(song, album);
+        return sessionState.unlockManager().canPlay(song, album);
     }
 
     @Override
     public boolean canQueue(Song song, Album album) {
-        return unlockManager.canQueue(song, album);
+        return sessionState.unlockManager().canQueue(song, album);
     }
 
     @Override
     public boolean libraryReady() {
-        return library != null;
+        return sessionState.library() != null;
     }
 
     @Override
     public List<Album> albums() {
-        return albums;
+        return sessionState.albums();
     }
 
     @Override
     public AlbumLibrary library() {
-        return library;
+        return sessionState.library();
     }
 
     @Override
     public UnlockManager unlockManager() {
-        return unlockManager;
+        return sessionState.unlockManager();
     }
 
     @Override
     public GoalManager goalManager() {
-        return goalManager;
+        return sessionState.goalManager();
     }
 
     @Override
     public List<String> bonusLocations() {
-        return bonusLocations;
+        return sessionState.bonusLocations();
     }
 
     @Override
@@ -1085,12 +1080,12 @@ public class MusicAppDemo extends Application implements AppContext {
 
     @Override
     public int loadGeneration() {
-        return loadGeneration.get();
+        return sessionState.loadGeneration().get();
     }
 
     @Override
     public QueueManager queueManager() {
-        return queueManager;
+        return sessionState.queueManager();
     }
 
     @Override
@@ -1111,8 +1106,8 @@ public class MusicAppDemo extends Application implements AppContext {
         }
         // Connected or not, record the play; GoalManager routes it to
         // the server or the local play_history.json accordingly.
-        if (goalManager != null && album != null) {
-            goalManager.markPlayed(song.getTitle(), album.getName(),
+        if (sessionState.goalManager() != null && album != null) {
+            sessionState.goalManager().markPlayed(song.getTitle(), album.getName(),
                     client != null && client.isConnected() ? client : null);
         }
     }
@@ -1136,7 +1131,7 @@ public class MusicAppDemo extends Application implements AppContext {
     public void sendBonusCheck(String location) {
         if (client != null && client.isConnected()) {
             if (client.sendCheck(location)) {
-                bonusLocations.remove(location);
+                sessionState.bonusLocations().remove(location);
                 SentBonusStore.markSent(connectionPanel.getPortText(), connectionPanel.getSlot(), location);
                 Platform.runLater(this::refreshTree);
                 LOGGER.info("Sent bonus check: {}", location);
@@ -1157,21 +1152,21 @@ public class MusicAppDemo extends Application implements AppContext {
     }
 
     public AlbumLibrary getLibrary() {
-        return library;
+        return sessionState.library();
     }
 
     public int getLoadGeneration() {
-        return loadGeneration.get();
+        return sessionState.loadGeneration().get();
     }
 
     public GoalManager getGoalManager() {
-        return goalManager;
+        return sessionState.goalManager();
     }
 
     public void setPendingPlayedSongs(Set<String> songs, String slot, int generation) {
-        this.pendingPlayedSongs = songs;
-        this.pendingPlayedSlot = slot;
-        this.pendingPlayedSnapshotReceived = (slot != null);
-        this.pendingPlayedGeneration = generation;
+        this.sessionState.setPendingPlayedSongs(songs);
+        this.sessionState.setPendingPlayedSlot(slot);
+        this.sessionState.setPendingPlayedSnapshotReceived((slot != null));
+        this.sessionState.setPendingPlayedGeneration(generation);
     }
 }
