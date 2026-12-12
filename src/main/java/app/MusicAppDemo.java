@@ -506,7 +506,7 @@ public class MusicAppDemo extends Application implements AppContext {
             String detail = err == null ? "Unknown error"
                     : (err.getMessage() == null || err.getMessage().isBlank()
                     ? err.getClass().getSimpleName() : err.getMessage());
-            showError("Library Load Failed", "Could not load the music sessionState.library()", detail);
+            showError("Library Load Failed", "Could not load the music library", detail);
         });
         return loadTask;
     }
@@ -628,7 +628,7 @@ public class MusicAppDemo extends Application implements AppContext {
             companion.start(List.of(folder));
             restoreLibraryControls();
             connectionPanel.setStatus("Browsing " + folder.getName()
-                    + " (" + sessionState.albums().size() + " sessionState.albums(), "
+                    + " (" + sessionState.albums().size() + " albums, "
                     + sessionState.albums().stream().mapToInt(a -> a.getSongs().size()).sum() + " tracks)");
         });
 
