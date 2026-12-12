@@ -4,13 +4,9 @@
 package app;
 
 import app.archipelago.APClient;
-import app.archipelago.ConnectionListener;
-import app.archipelago.DeathLinkListener;
 import app.archipelago.EnergyLinkListener;
+import app.remote.ConnectionController;
 import app.archipelago.ItemListener;
-import app.archipelago.NameGroupsListener;
-import app.archipelago.PrintJsonListener;
-import app.archipelago.SlotDataHelper;
 import app.logic.GoalManager;
 import app.logic.LibraryController;
 import app.logic.LibraryLoadController;
@@ -61,15 +57,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static app.util.ConfigManager.saveConnectionSettings;
 import static app.util.ConfigManager.loadDarkMode;
 import static app.util.ConfigManager.saveDarkMode;
-import static app.util.ConfigManager.loadDeathLink;
 import static app.util.ConfigManager.saveDeathLink;
 import static app.util.ConfigManager.saveSessionRestore;
 import static app.util.ConfigManager.saveCompanionServer;
-import static app.util.ConfigPaths.getConfigDir;
-import static app.util.ConfigPaths.checkIfGameFolderExists;
 import static app.util.Dialogs.showError;
 import static app.util.SlotDataUtils.parseSlotData;
 
@@ -86,9 +78,7 @@ public class MusicAppDemo extends Application implements AppContext {
     private TreeView<String> treeView;
     private TextField searchField;
 
-    private APClient client;
-    private ItemListener itemListener;
-    private EnergyLinkListener energyLinkListener;
+    private ConnectionController connectionController;
 
 
     // playback
@@ -148,7 +138,8 @@ public class MusicAppDemo extends Application implements AppContext {
         treeController.bind();
         treeController.refreshTree();
 
-        connectionPanel = new ConnectionPanel(gameFolder, () -> client,
+        connectionPanel = new ConnectionPanel(gameFolder,
+                () -> connectionController == null ? null : connectionController.client(),
                 playback::setPlaybackSpeedCommand);
 
         playerControls = new PlayerControlsController(this, playback, playerPanel, connectionPanel);
@@ -181,14 +172,27 @@ public class MusicAppDemo extends Application implements AppContext {
         // libraryController.
         settingsWindow = new SettingsWindow(stage);
         libraryController = new LibraryController(this, settingsWindow);
+        connectionController = new ConnectionController(new ConnectionController.Host() {
+            @Override public SessionState state() { return sessionState; }
+            @Override public PlaybackController playback() { return playback; }
+            @Override public SessionRestoreController sessionRestore() { return sessionRestore; }
+            @Override public StateManager stateManager() { return stateManager; }
+            @Override public LibraryController libraryController() { return libraryController; }
+            @Override public ConnectionPanel connectionPanel() { return connectionPanel; }
+            @Override public PlayerPanel playerPanel() { return playerPanel; }
+            @Override public MusicAppDemo app() { return MusicAppDemo.this; }
+            @Override public void reloadGameLibrary() { MusicAppDemo.this.reloadGameLibrary(); }
+            @Override public void refreshTree() { MusicAppDemo.this.refreshTree(); }
+        });
+
         libraryLoadController = new LibraryLoadController(
                 new LibraryLoadController.Host() {
                     @Override public SessionState state() { return sessionState; }
-                    @Override public ItemListener itemListener() { return itemListener; }
-                    @Override public APClient client() { return client; }
-                    @Override public void enableOfflineMode() { MusicAppDemo.this.enableOfflineMode(); }
+                    @Override public ItemListener itemListener() { return connectionController.itemListener(); }
+                    @Override public APClient client() { return connectionController.client(); }
+                    @Override public void enableOfflineMode() { connectionController.enableOfflineMode(); }
                     @Override public void applySlotData() { MusicAppDemo.this.applySlotData(); }
-                    @Override public void applyOfflineUnlocks() { MusicAppDemo.this.applyOfflineUnlocks(); }
+                    @Override public void applyOfflineUnlocks() { connectionController.applyOfflineUnlocks(); }
                     @Override public void refreshTree() { MusicAppDemo.this.refreshTree(); }
                     @Override public void scheduleSessionRestoreApply() {
                         MusicAppDemo.this.scheduleSessionRestoreApply();
@@ -209,26 +213,28 @@ public class MusicAppDemo extends Application implements AppContext {
         }
 
         // Disable the game field if connected
-        connectionPanel.disableGameField(client != null && client.isConnected());
-        connectionPanel.setGameFieldTooltip(client != null && client.isConnected()
+        APClient existingClient = connectionController.client();
+        connectionPanel.disableGameField(existingClient != null && existingClient.isConnected());
+        connectionPanel.setGameFieldTooltip(existingClient != null && existingClient.isConnected()
                 ? "Cannot change game while connected"
                 : null);
 
         // Archipelago connection handler
         connectionPanel.getConnectButton().setOnAction(_ -> {
-            if (client == null || (!client.isConnected() && !client.isReconnecting())) {
-                connectToServer(gameFolder);
+            APClient c = connectionController.client();
+            if (c == null || (!c.isConnected() && !c.isReconnecting())) {
+                connectionController.connectToServer(gameFolder);
             } else {
-                disconnectFromServer();
+                connectionController.disconnectFromServer();
             }
         });
 
         // Offline mode toggle
         connectionPanel.getOfflineCheck().selectedProperty().addListener((_, _, isOffline) -> {
             if (isOffline) {
-                enableOfflineMode();
+                connectionController.enableOfflineMode();
             } else {
-                disableOfflineMode();
+                connectionController.disableOfflineMode();
             }
         });
 
@@ -261,7 +267,7 @@ public class MusicAppDemo extends Application implements AppContext {
         // Deathlink toggle
         settingsWindow.getDeathLinkCheck().selectedProperty().addListener((_, _, enabled) -> {
             saveDeathLink(enabled);
-            applyDeathLinkEnabled(enabled);
+            connectionController.applyDeathLinkEnabled(enabled);
         });
 
         // Session restore toggle
@@ -309,8 +315,8 @@ public class MusicAppDemo extends Application implements AppContext {
         if (playback != null) {
             playback.shutdown();
         }
-        if (client != null) {
-            client.close();
+        if (connectionController != null && connectionController.client() != null) {
+            connectionController.client().close();
         }
         System.exit(0); // ensures all threads are killed
     }
@@ -396,6 +402,7 @@ public class MusicAppDemo extends Application implements AppContext {
     }
 
     public void applySlotData() {
+        APClient client = connectionController.client();
         if (client == null || client.getSlotData() == null) return;
 
         JsonElement json = client.getSlotData();
@@ -404,195 +411,28 @@ public class MusicAppDemo extends Application implements AppContext {
         sessionState.unlockManager().applySlotData(slotMap, sessionState.albums());
     }
 
-    private void enableOfflineMode() {
-        sessionState.setOfflineMode(true);
-
-        // Disconnect any active connection first
-        if (client != null && (client.isConnected() || client.isReconnecting())) {
-            client.close();
-            connectionPanel.setConnectButtonText("Connect");
-            connectionPanel.disableGameField(false);
-            connectionPanel.setGameFieldTooltip(null);
-        }
-
-        connectionPanel.setStatus("Offline Mode");
-        connectionPanel.setConnectionFieldsDisabled(true);
-
-        if (!sessionState.albums().isEmpty()) {
-            applyOfflineUnlocks();
-        }
-        // If sessionState.albums() aren't loaded yet, applyOfflineUnlocks will be called in onSucceeded
-    }
-
-    private void disableOfflineMode() {
-        sessionState.setOfflineMode(false);
-        connectionPanel.setStatus("Not connected");
-        connectionPanel.setConnectionFieldsDisabled(false);
-
-        if (client != null) {
-            client.close();
-        }
-
-        stateManager.clearUnlocks();
-        sessionState.unlockManager().getEnabledAlbums().clear();
-        refreshTree();
-    }
-
-    private void applyOfflineUnlocks() {
-        sessionState.unlockManager().applyOfflineUnlocks(sessionState.albums());
-    }
-
-    private void applyDeathLinkEnabled(boolean enabled) {
-        if (client != null) {
-            client.setDeathLinkEnabled(enabled);
-            LOGGER.info("Deathlink {} for connection", enabled ? "enabled" : "disabled");
-        }
+    public void applyOfflineUnlocks() {
+        connectionController.applyOfflineUnlocks();
     }
 
     public void handleDeathLink(String source, String cause) {
-        LOGGER.info("Deathlink activated by {}: {}", source, cause);
-
-        // Stop current playback on death
-        playback.stopCurrentSong();
-        playerPanel.setCurrentSongLabel("Currently Playing: None");
-        connectionPanel.setStatus("Deathlink from " + source);
-        connectionPanel.getTextClientWindow().appendOutput(
-                "You died from " + source + (cause == null || cause.isBlank() ? "" : " (" + cause + ")") + "\n");
+        connectionController.handleDeathLink(source, cause);
     }
 
     public void resetTextClientReadyState() {
-        connectionPanel.getTextClientWindow().resetReadyState();
+        connectionController.resetTextClientReadyState();
     }
 
     public void setConnectButtonText(String text) {
-        connectionPanel.setConnectButtonText(text);
+        connectionController.setConnectButtonText(text);
     }
 
     public void setGameFieldDisabled(boolean disabled) {
-        connectionPanel.disableGameField(disabled);
+        connectionController.setGameFieldDisabled(disabled);
     }
 
     public void startEnergyLinkSync() {
-        EnergyLinkListener link = energyLinkListener;
-        if (link != null) {
-            link.sync();
-        }
-    }
-
-    private void disconnectFromServer() {
-        // Snapshot the session before playback is torn down so reconnecting to
-        // the same slot can restore it.
-        sessionRestore.saveSnapshot();
-
-        // DISCONNECT
-        client.close();
-        connectionPanel.setStatus("Disconnected");
-        connectionPanel.setConnectButtonText("Connect"); // toggle button text
-
-        // Re-enable game field
-        connectionPanel.disableGameField(false);
-        connectionPanel.setGameFieldTooltip(null);
-
-        // stop playback
-        playback.stopCurrentSong();
-        playerPanel.clearPlaybackState();
-
-        // stop any active playback boost and clear energy state
-        playback.reset();
-        energyLinkListener = null;
-        playerPanel.setEnergyLabel("Energy: --");
-
-        // CLEAR ALL UNLOCKED / ENABLED DATA
-        stateManager.clearUnlocks();
-
-        // Refresh tree so nothing shows
-        refreshTree();
-    }
-
-    private void connectToServer(AtomicReference<File> gameFolder) {
-        String host = connectionPanel.getHost();
-        int port = connectionPanel.getPort();
-        String slot = connectionPanel.getSlot();
-        String password = connectionPanel.getPassword();
-
-        String gameName = connectionPanel.getGameName();
-        if (!saveConnectionSettings(host, port, slot, password, gameName)) {
-            LOGGER.warn("Failed to save connection settings; changes will not persist across restarts");
-        }
-        APClient.saveGameNameStatic(gameName);
-
-        if (client != null) {
-            client.close();
-        }
-        client = new APClient(host, port, slot, password);
-
-        stateManager.resetGameState();
-        connectionPanel.getTextClientWindow().clearNameGroups();
-        client.setGameName(gameName);
-
-        gameFolder.set(getConfigDir());
-        checkIfGameFolderExists(gameFolder.get(), LOGGER);
-
-        // ✅ reload slot options after game changes
-        SlotDataHelper.loadSlotOptions(gameFolder.get());
-
-        libraryController.ensureGameDefaults(gameFolder.get());
-        reloadGameLibrary();
-        // After the reload bumped the load generation, so the pending restore
-        // tracks the sessionState.library() load this connect kicked off.
-        sessionRestore.arm(gameName, slot);
-
-        client.setOnErrorCallback(ex -> {
-            connectionPanel.setStatus("Connection failed");
-            showError("Connection Failed",
-                    "Failed to connect to Archipelago server",
-                    "Reason: " + ex.getMessage());
-
-            // Reset button and fields so user can try again
-            connectionPanel.setConnectButtonText("Connect");
-            connectionPanel.disableGameField(false);
-        });
-
-        client.setOnReconnectStatusCallback(status ->
-                connectionPanel.setStatus(status));
-        client.setOnReconnectFailedCallback(() -> {
-            LOGGER.warn("Auto-reconnect failed after {} attempts", APClient.MAX_RECONNECT_ATTEMPTS_PUBLIC);
-            connectionPanel.setStatus("Connection lost");
-            connectionPanel.setConnectButtonText("Connect");
-            connectionPanel.disableGameField(false);
-            connectionPanel.setGameFieldTooltip(null);
-        });
-
-        try {
-            client.getEventManager().registerListener(new ConnectionListener(connectionPanel.getStatusLabel(),
-                client, this));
-            itemListener = new ItemListener(this);
-            client.getEventManager().registerListener(itemListener);
-            client.getEventManager().registerListener(new PrintJsonListener(client,
-                    connectionPanel.getTextClientWindow()::appendMessage));
-            APClient source = client;
-            client.getEventManager().registerListener(new NameGroupsListener(
-                    result -> Platform.runLater(() ->
-                            connectionPanel.getTextClientWindow()
-                                    .onNameGroupsRetrieved(source, result))));
-            energyLinkListener = new EnergyLinkListener(client, value -> Platform.runLater(() ->
-                    playerPanel.setEnergyLabel("Energy: " + EnergyLinkListener.formatEnergy(value))));
-            client.getEventManager().registerListener(energyLinkListener);
-            client.getEventManager().registerListener(new DeathLinkListener(this));
-            applyDeathLinkEnabled(loadDeathLink());
-            client.connect();
-            connectionPanel.setStatus("Connected!");
-            connectionPanel.setConnectButtonText("Disconnect"); // toggle button text
-
-            // --- Disable the game field after connecting ---
-            connectionPanel.disableGameField(true);
-            connectionPanel.setGameFieldTooltip("Cannot change game while connected");
-
-        } catch (Exception ex) {
-            connectionPanel.setStatus("Connection failed");
-            showError("Connection Failed", "Failed to connect to Archipelago server", ex.getMessage());
-            connectionPanel.setConnectButtonText("Connect");
-        }
+        connectionController.startEnergyLinkSync();
     }
 
     /**
@@ -680,6 +520,7 @@ public class MusicAppDemo extends Application implements AppContext {
 
     @Override
     public boolean connected() {
+        APClient client = connectionController == null ? null : connectionController.client();
         return client != null && client.isConnected();
     }
 
@@ -725,6 +566,7 @@ public class MusicAppDemo extends Application implements AppContext {
 
     @Override
     public void onSongFinished(Song song, Album album) {
+        APClient client = connectionController == null ? null : connectionController.client();
         if (client != null && client.isConnected()) {
             client.sendCheck(song.getLocation());
             playback.creditSongEnergy();
@@ -739,7 +581,7 @@ public class MusicAppDemo extends Application implements AppContext {
 
     @Override
     public EnergyLinkListener energyLink() {
-        return energyLinkListener;
+        return connectionController == null ? null : connectionController.energyLinkListener();
     }
 
     /** Audio Reversal trap from another player: the next song(s) you play get reversed. */
@@ -754,6 +596,7 @@ public class MusicAppDemo extends Application implements AppContext {
 
     @Override
     public void sendBonusCheck(String location) {
+        APClient client = connectionController == null ? null : connectionController.client();
         if (client != null && client.isConnected()) {
             if (client.sendCheck(location)) {
                 sessionState.bonusLocations().remove(location);
