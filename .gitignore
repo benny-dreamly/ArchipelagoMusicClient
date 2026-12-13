@@ -45,3 +45,9 @@ bin/
 ### Logs ###
 logs/
 MusicAppDemo.log
+
+### Local scratch / runtime state ###
+config/MusicAppDemo
+notes/
+changelog-*.md
+build_jar.yml

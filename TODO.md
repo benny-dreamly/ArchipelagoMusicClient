@@ -86,7 +86,7 @@ connection, disables it, enables all unlocks); the chosen folder is persisted to
   - ~~Refresh `docs/refactor-musicappdemo.md` — it still said "2531 → 1157 lines" and listed library-load/connection as remaining.~~ ✅ DONE — rewritten to describe the finished decomposition and the deliberate remainder.
   - ~~Unit-test the `LibraryLoadService` fallback chain — pure I/O, and the doc's biggest gap was "no tests for `MusicAppDemo` logic". Cover music_library.json → locations.json → bundled sample, plus a local `music_library.json` with omitted `bonus_locations` not falling back.~~ ✅ DONE — `LibraryLoadServiceTest` covers local/legacy/malformed/empty-folder/omitted-bonus cases.
   - **Narrow `AppContext` into role interfaces** — *considered, deferred.* The interface has ~30 members, but each has a real caller (`TreeController`, `PlaybackController`, listeners). Splitting it is mostly cosmetic; only worth it if the surface grows further.
-- **Unit tests** — JUnit is configured but unused; start with domain logic tests (already started with `AlbumTest`)
+- **Unit tests** — ✅ 22 test classes in `src/test/java` covering util, logic, player, json, remote and e2e harnesses; keep adding coverage alongside new logic.
 - **Extract file matching** — pull `assignFilesToSongs` into a standalone utility for testability (it has zero JavaFX dependency) ✅
 - **Logging cleanup** — replace remaining `e.printStackTrace()` calls with SLF4J ✅
 - **Config validation** — validate JSON configs on load with proper error messages ✅
