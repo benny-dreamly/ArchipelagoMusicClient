@@ -32,4 +32,21 @@ class ConfigManagerTest {
         assertEquals(ConfigManager.DEFAULT_VOLUME, ConfigManager.clampVolume(Double.NaN));
         assertEquals(ConfigManager.DEFAULT_VOLUME, ConfigManager.clampVolume(Double.NEGATIVE_INFINITY));
     }
+
+    @Test
+    void parsePort_acceptsValidPortsAndFallsBackToZero() {
+        assertEquals(38281, ConfigManager.parsePort("38281"));
+        assertEquals(38281, ConfigManager.parsePort(" 38281 "));
+        assertEquals(0, ConfigManager.parsePort(null));
+        assertEquals(0, ConfigManager.parsePort(""));
+        assertEquals(0, ConfigManager.parsePort("not-a-port"));
+    }
+
+    @Test
+    void accountKey_includesPortAndDefaultsBlankHosts() {
+        assertEquals("example.com:38281", ConfigManager.accountKey("example.com", 38281));
+        assertEquals("default:0", ConfigManager.accountKey(null, 0));
+        assertEquals("default:0", ConfigManager.accountKey("", 0));
+        assertEquals("default:1234", ConfigManager.accountKey(null, 1234));
+    }
 }
