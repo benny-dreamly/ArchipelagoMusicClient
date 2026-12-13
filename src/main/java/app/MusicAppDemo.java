@@ -121,12 +121,18 @@ public class MusicAppDemo extends Application implements AppContext {
     public void start(Stage stage) {
         AtomicReference<File> gameFolder = new AtomicReference<>();
 
-        initUIComponents();
+        treeView = new TreeView<>();
+        searchField = new TextField();
+        searchField.setPromptText("Search songs or albums...");
+        searchField.setText("");
 
         albumOrderManager = new AlbumOrderManager();
         stateManager = new StateManager(this, albumOrderManager);
 
-        createBottomBar();
+        // Bottom controls HBox
+        bottomBar = new HBox(20);
+        bottomBar.setPadding(new Insets(10));
+        bottomBar.setAlignment(Pos.CENTER);
 
         playerPanel = new PlayerPanel();
         albumArtPanel = new AlbumArtPanel();
@@ -411,9 +417,6 @@ public class MusicAppDemo extends Application implements AppContext {
         sessionState.unlockManager().applySlotData(slotMap, sessionState.albums());
     }
 
-    public void applyOfflineUnlocks() {
-        connectionController.applyOfflineUnlocks();
-    }
 
     public void handleDeathLink(String source, String cause) {
         connectionController.handleDeathLink(source, cause);
@@ -441,13 +444,6 @@ public class MusicAppDemo extends Application implements AppContext {
      */
     public void scheduleSessionRestoreApply() {
         sessionRestore.scheduleApply();
-    }
-
-    private void createBottomBar() {
-        // Bottom controls HBox
-        bottomBar = new HBox(20);
-        bottomBar.setPadding(new Insets(10));
-        bottomBar.setAlignment(Pos.CENTER);
     }
 
     @Override
@@ -610,13 +606,6 @@ public class MusicAppDemo extends Application implements AppContext {
                         + "This bonus location is not defined for your game on this server.");
             }
         }
-    }
-
-    private void initUIComponents() {
-        treeView = new TreeView<>();
-        searchField = new TextField();
-        searchField.setPromptText("Search songs or albums...");
-        searchField.setText("");
     }
 
     public AlbumLibrary getLibrary() {
