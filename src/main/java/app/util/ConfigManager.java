@@ -50,8 +50,10 @@ public class ConfigManager {
         Map<String, String> slots = slotsMap(data);
         slots.entrySet().removeIf(e -> gameName.equalsIgnoreCase(e.getKey()));
         slots.put(gameName, slot);
+        // Passwords belong in the OS credential store, never in connection.json.
+        data.remove("password");
         boolean saved = write(data);
-        storePassword(password);
+        CredentialStore.store(accountKey(host, port), password);
         return saved;
     }
 
@@ -82,7 +84,9 @@ public class ConfigManager {
                 flat.put(entry.getKey(), n.toString());
             }
         }
-        String password = loadPassword();
+        String host = flat.get("host");
+        int port = parsePort(flat.get("port"));
+        String password = CredentialStore.load(accountKey(host, port));
         if (password != null) {
             flat.put("password", password);
         }
@@ -189,6 +193,17 @@ public class ConfigManager {
             data.put("browse_folder", path);
         }
         write(data);
+    }
+
+    static int parsePort(String port) {
+        if (port == null || port.isEmpty()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(port.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -415,15 +430,8 @@ public class ConfigManager {
         }
     }
 
-    private static void storePassword(String password) {
-        // TODO: implement OS credential store (e.g. macOS Keychain via `security` CLI)
-        if (password != null && !password.isEmpty()) {
-            LOGGER.warn("No credential store available; password not persisted");
-        }
-    }
-
-    private static String loadPassword() {
-        // TODO: implement OS credential store (e.g. macOS Keychain via `security` CLI)
-        return null;
+    static String accountKey(String host, int port) {
+        String h = host == null || host.isEmpty() ? "default" : host;
+        return h + ":" + port;
     }
 }
