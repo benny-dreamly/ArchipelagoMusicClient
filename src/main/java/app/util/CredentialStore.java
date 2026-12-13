@@ -20,11 +20,8 @@ import java.util.concurrent.TimeUnit;
  * <ul>
  *   <li>macOS: Keychain via the {@code security} CLI</li>
  *   <li>Linux: Secret Service via {@code secret-tool}</li>
+ *   <li>Windows: Credential Manager via JNA ({@link WindowsCredentialStore})</li>
  * </ul>
- *
- * <p>Windows has no built-in CLI that can read generic credentials back, so
- * passwords are not persisted there yet. Callers keep working, they just have
- * to re-enter the password on each run.
  */
 public final class CredentialStore {
 
@@ -38,27 +35,38 @@ public final class CredentialStore {
     }
 
     public static void store(String account, String password) {
-        store(account, password, os(), CredentialStore::execute);
+        String osName = os();
+        store(account, password, osName, CredentialStore::execute,
+                isWindows(osName) ? new WindowsCredentialStore() : null);
     }
 
     public static String load(String account) {
-        return load(account, os(), CredentialStore::execute);
+        String osName = os();
+        return load(account, osName, CredentialStore::execute,
+                isWindows(osName) ? new WindowsCredentialStore() : null);
     }
 
     public static void clear(String account) {
-        clear(account, os(), CredentialStore::execute);
+        String osName = os();
+        clear(account, osName, CredentialStore::execute,
+                isWindows(osName) ? new WindowsCredentialStore() : null);
     }
 
-    static void store(String account, String password, String osName, CommandRunner runner) {
+    static void store(String account, String password, String osName, CommandRunner runner,
+            WindowsBackend windows) {
         if (account == null || account.isEmpty()) {
             return;
         }
         if (password == null || password.isEmpty()) {
-            clear(account, osName, runner);
+            clear(account, osName, runner, windows);
             return;
         }
         if (isWindows(osName)) {
-            LOGGER.warn("Credential storage is not supported on Windows; password not persisted");
+            try {
+                windows.store(account, password);
+            } catch (Exception | LinkageError e) {
+                LOGGER.warn("Failed to store password in the Windows credential store", e);
+            }
             return;
         }
         try {
@@ -72,9 +80,17 @@ public final class CredentialStore {
         }
     }
 
-    static String load(String account, String osName, CommandRunner runner) {
-        if (account == null || account.isEmpty() || isWindows(osName)) {
+    static String load(String account, String osName, CommandRunner runner, WindowsBackend windows) {
+        if (account == null || account.isEmpty()) {
             return null;
+        }
+        if (isWindows(osName)) {
+            try {
+                return windows.load(account);
+            } catch (Exception | LinkageError e) {
+                LOGGER.warn("Failed to read password from the Windows credential store", e);
+                return null;
+            }
         }
         try {
             CommandResult result = runner.run(loadCommand(osName, account), null);
@@ -89,8 +105,16 @@ public final class CredentialStore {
         }
     }
 
-    static void clear(String account, String osName, CommandRunner runner) {
-        if (account == null || account.isEmpty() || isWindows(osName)) {
+    static void clear(String account, String osName, CommandRunner runner, WindowsBackend windows) {
+        if (account == null || account.isEmpty()) {
+            return;
+        }
+        if (isWindows(osName)) {
+            try {
+                windows.clear(account);
+            } catch (Exception | LinkageError e) {
+                LOGGER.debug("Failed to clear the Windows credential store", e);
+            }
             return;
         }
         try {
@@ -160,6 +184,15 @@ public final class CredentialStore {
             return value.substring(0, value.length() - 1);
         }
         return value;
+    }
+
+    /** Injectable seam so Windows dispatch can be tested without a real Credential Manager. */
+    interface WindowsBackend {
+        void store(String account, String password);
+
+        String load(String account);
+
+        void clear(String account);
     }
 
     @FunctionalInterface

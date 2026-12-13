@@ -20,6 +20,8 @@ repositories {
 application {
     applicationDefaultJvmArgs = listOf(
         "--enable-native-access=javafx.graphics",
+        // JNA (Windows Credential Manager) and the unnamed app module.
+        "--enable-native-access=ALL-UNNAMED",
     )
     // fully qualified name of your main Application class
     mainClass.set("app.Main")
@@ -65,6 +67,8 @@ dependencies {
     // Add SLF4J Simple Logger
     implementation("org.slf4j:slf4j-api:2.0.9")
     implementation("org.slf4j:slf4j-simple:2.0.9")
+    // Windows Credential Manager bindings for CredentialStore.
+    implementation("net.java.dev.jna:jna-platform:5.19.1")
 
     annotationProcessor("com.google.errorprone:error_prone_core:2.23.0")
 
@@ -138,6 +142,8 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    // JNA loads its native dispatcher during struct layout tests.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 // Generates music_library.json from a Manual-world locations.json (merging
@@ -264,5 +270,6 @@ tasks.register<Exec>("packageApp") {
         "--icon", icon.absolutePath,
         "--dest", outputDir.absolutePath,
         "--java-options", "--enable-native-access=javafx.graphics",
+        "--java-options", "--enable-native-access=ALL-UNNAMED",
     )
 }

@@ -7,6 +7,9 @@
     <property name="charset" value="UTF-8"/>
     <property name="severity" value="warning"/>
 
+    <!-- Lets @SuppressWarnings("checkstyle:...") work together with SuppressWarningsHolder -->
+    <module name="SuppressWarningsFilter"/>
+
     <!-- Line length: keep lines under 120 chars (ignore package/import lines) -->
     <module name="LineLength">
         <property name="max" value="120"/>

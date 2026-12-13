@@ -3,10 +3,12 @@
  */
 package app.util;
 
+import com.sun.jna.Native;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -31,7 +33,7 @@ class CredentialStoreTest {
     void macStoreUsesKeychainAndKeepsPasswordOffStdin() {
         FakeRunner runner = new FakeRunner();
 
-        CredentialStore.store("example.com:38281", "secret", MAC, runner);
+        CredentialStore.store("example.com:38281", "secret", MAC, runner, new FakeWindowsBackend());
 
         assertEquals(List.of("security", "add-generic-password",
                 "-a", "example.com:38281", "-s", "ArchipelagoMusicClient",
@@ -44,7 +46,7 @@ class CredentialStoreTest {
     void linuxStoreUsesSecretToolAndSendsPasswordOnStdin() {
         FakeRunner runner = new FakeRunner();
 
-        CredentialStore.store("example.com:38281", "secret", LINUX, runner);
+        CredentialStore.store("example.com:38281", "secret", LINUX, runner, new FakeWindowsBackend());
 
         assertEquals(List.of("secret-tool", "store", "--label=ArchipelagoMusicClient",
                 "service", "ArchipelagoMusicClient", "account", "example.com:38281"), runner.command);
@@ -53,12 +55,14 @@ class CredentialStoreTest {
     }
 
     @Test
-    void windowsStoreDoesNotPersistAnything() {
+    void windowsStoreUsesCredentialManager() {
         FakeRunner runner = new FakeRunner();
+        FakeWindowsBackend windows = new FakeWindowsBackend();
 
-        CredentialStore.store("example.com:38281", "secret", WINDOWS, runner);
+        CredentialStore.store("example.com:38281", "secret", WINDOWS, runner, windows);
 
-        assertNull(runner.command);
+        assertEquals("secret", windows.storedPassword);
+        assertEquals(1, windows.stores);
         assertEquals(0, runner.calls);
     }
 
@@ -66,7 +70,7 @@ class CredentialStoreTest {
     void emptyPasswordClearsTheStoredEntry() {
         FakeRunner runner = new FakeRunner();
 
-        CredentialStore.store("example.com:38281", "", MAC, runner);
+        CredentialStore.store("example.com:38281", "", MAC, runner, new FakeWindowsBackend());
 
         assertEquals(List.of("security", "delete-generic-password",
                 "-a", "example.com:38281", "-s", "ArchipelagoMusicClient"), runner.command);
@@ -74,10 +78,20 @@ class CredentialStoreTest {
     }
 
     @Test
+    void windowsEmptyPasswordClearsTheStoredEntry() {
+        FakeWindowsBackend windows = new FakeWindowsBackend();
+
+        CredentialStore.store("example.com:38281", "", WINDOWS, new FakeRunner(), windows);
+
+        assertEquals(0, windows.stores);
+        assertEquals(1, windows.clears);
+    }
+
+    @Test
     void loadReturnsPasswordWithoutTouchingRealWhitespace() {
         FakeRunner runner = new FakeRunner().returning("  pw with spaces  \n");
 
-        String password = CredentialStore.load("example.com:38281", MAC, runner);
+        String password = CredentialStore.load("example.com:38281", MAC, runner, new FakeWindowsBackend());
 
         assertEquals("  pw with spaces  ", password);
         assertEquals(List.of("security", "find-generic-password",
@@ -85,35 +99,76 @@ class CredentialStoreTest {
     }
 
     @Test
-    void loadReturnsNullWhenTheStoreHasNoEntry() {
-        FakeRunner runner = new FakeRunner().failing(1);
+    void windowsLoadReadsCredentialManager() {
+        FakeWindowsBackend windows = new FakeWindowsBackend().returning("secret");
 
-        assertNull(CredentialStore.load("example.com:38281", MAC, runner));
-        assertNull(CredentialStore.load("example.com:38281", LINUX, runner));
+        String password = CredentialStore.load("example.com:38281", WINDOWS, new FakeRunner(), windows);
+
+        assertEquals("secret", password);
+        assertEquals(1, windows.loads);
     }
 
     @Test
-    void loadReturnsNullOnWindowsAndBlankAccounts() {
-        FakeRunner runner = new FakeRunner().returning("secret");
+    void windowsLoadReturnsNullWhenTheStoreHasNoEntry() {
+        FakeWindowsBackend windows = new FakeWindowsBackend();
 
-        assertNull(CredentialStore.load("example.com:38281", WINDOWS, runner));
-        assertNull(CredentialStore.load("", MAC, runner));
-        assertNull(CredentialStore.load(null, LINUX, runner));
+        assertNull(CredentialStore.load("example.com:38281", WINDOWS, new FakeRunner(), windows));
+        assertEquals(1, windows.loads);
+    }
+
+    @Test
+    void loadReturnsNullWhenTheStoreHasNoEntry() {
+        FakeRunner runner = new FakeRunner().failing(1);
+        FakeWindowsBackend windows = new FakeWindowsBackend();
+
+        assertNull(CredentialStore.load("example.com:38281", MAC, runner, windows));
+        assertNull(CredentialStore.load("example.com:38281", LINUX, runner, windows));
+    }
+
+    @Test
+    void blankAccountsNeverTouchAnyBackend() {
+        FakeRunner runner = new FakeRunner().returning("secret");
+        FakeWindowsBackend windows = new FakeWindowsBackend().returning("secret");
+
+        assertNull(CredentialStore.load("", MAC, runner, windows));
+        assertNull(CredentialStore.load(null, LINUX, runner, windows));
         assertEquals(0, runner.calls);
+        assertEquals(0, windows.loads);
     }
 
     @Test
     void clearUsesThePlatformCommand() {
         FakeRunner mac = new FakeRunner();
-        CredentialStore.clear("example.com:38281", MAC, mac);
+        CredentialStore.clear("example.com:38281", MAC, mac, new FakeWindowsBackend());
         assertEquals(List.of("security", "delete-generic-password",
                 "-a", "example.com:38281", "-s", "ArchipelagoMusicClient"), mac.command);
         assertNull(mac.stdin);
 
         FakeRunner linux = new FakeRunner();
-        CredentialStore.clear("example.com:38281", LINUX, linux);
+        CredentialStore.clear("example.com:38281", LINUX, linux, new FakeWindowsBackend());
         assertEquals(List.of("secret-tool", "clear", "service", "ArchipelagoMusicClient",
                 "account", "example.com:38281"), linux.command);
+    }
+
+    @Test
+    void windowsClearDeletesTheStoredEntry() {
+        FakeWindowsBackend windows = new FakeWindowsBackend();
+
+        CredentialStore.clear("example.com:38281", WINDOWS, new FakeRunner(), windows);
+
+        assertEquals(1, windows.clears);
+    }
+
+    @Test
+    void windowsCredentialStructMatchesTheNativeLayout() {
+        int expected = Native.POINTER_SIZE == 8 ? 80 : 52;
+        assertEquals(expected, new WindowsCredentialStore.Credential().size());
+    }
+
+    @Test
+    void windowsCredentialBlobRoundTripsAsUtf16LittleEndian() {
+        assertArrayEquals(new byte[]{'h', 0, 'i', 0}, WindowsCredentialStore.encode("hi"));
+        assertEquals("pässwörd", WindowsCredentialStore.decode(WindowsCredentialStore.encode("pässwörd")));
     }
 
     @Test
@@ -148,6 +203,37 @@ class CredentialStoreTest {
             this.stdin = stdin;
             this.calls++;
             return new CredentialStore.CommandResult(exitCode, stdout);
+        }
+    }
+
+    private static final class FakeWindowsBackend implements CredentialStore.WindowsBackend {
+
+        private String storedPassword;
+        private String password;
+        private int stores;
+        private int loads;
+        private int clears;
+
+        FakeWindowsBackend returning(String value) {
+            this.password = value;
+            return this;
+        }
+
+        @Override
+        public void store(String account, String password) {
+            this.storedPassword = password;
+            this.stores++;
+        }
+
+        @Override
+        public String load(String account) {
+            this.loads++;
+            return password;
+        }
+
+        @Override
+        public void clear(String account) {
+            this.clears++;
         }
     }
 }
