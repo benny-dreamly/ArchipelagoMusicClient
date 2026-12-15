@@ -147,6 +147,40 @@ class CompanionServerTest {
         secondClient.close();
     }
 
+    @Test
+    void activePhoneHandsOffAfterDisconnect() throws Exception {
+        int httpPort = freePort();
+        int wsPort = freePort();
+        server = new CompanionServer(tempDir.toFile(), httpPort, wsPort);
+        server.start();
+
+        CountDownLatch firstLatch = new CountDownLatch(1);
+        WebSocketClient firstClient = client(wsPort, new AtomicReference<>(), firstLatch);
+        assertTrue(firstClient.connectBlocking(), "first websocket client should connect");
+        awaitActivePhone();
+        assertTrue(server.hasActivePhone());
+
+        CountDownLatch secondLatch = new CountDownLatch(1);
+        AtomicReference<String> second = new AtomicReference<>();
+        WebSocketClient secondClient = client(wsPort, second, secondLatch);
+        assertTrue(secondClient.connectBlocking(), "second websocket client should connect");
+
+        firstClient.closeBlocking();
+
+        String command = "{\"type\":\"command\",\"cmd\":\"pause\"}";
+        long deadline = System.currentTimeMillis() + 3_000;
+        while (secondLatch.getCount() > 0 && System.currentTimeMillis() < deadline) {
+            server.send(command);
+            if (secondLatch.await(100, TimeUnit.MILLISECONDS)) {
+                break;
+            }
+        }
+
+        assertEquals(command, second.get(), "second phone should become active after first disconnects");
+
+        secondClient.closeBlocking();
+    }
+
     private void awaitActivePhone() throws InterruptedException {
         long deadline = System.currentTimeMillis() + 3_000;
         while (!server.hasActivePhone() && System.currentTimeMillis() < deadline) {
