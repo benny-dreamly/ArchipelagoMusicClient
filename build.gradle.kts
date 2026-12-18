@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "org.example"
-version = (project.findProperty("appVersion") as String?) ?: "6.1.0"
+version = (project.findProperty("appVersion") as String?) ?: "7.0.0"
 
 repositories {
     mavenCentral()
